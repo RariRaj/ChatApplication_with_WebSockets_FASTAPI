@@ -2,6 +2,8 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+
+
 from fastapi import (
     Depends,
     FastAPI,
@@ -15,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.routers import auth
 from app.connection_manager import ConnectionManager
 from app.database import (
     check_database_connection,
@@ -58,6 +61,8 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+# Register authentication routes
+app.include_router(auth.router)
 
 BASE_DIR = Path(__file__).resolve().parent
 
