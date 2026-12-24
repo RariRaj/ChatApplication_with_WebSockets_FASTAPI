@@ -189,7 +189,7 @@
 
             <h2>Real-Time Chat</h2>
 
-            <p>FastAPI • WebSocket Echo Server</p>
+            <p>FastAPI •  Multi-User Chat</p>
 
         </div>
 
@@ -343,9 +343,21 @@
 
 
             // Receive message from server
-            socket.onmessage = function(event) {
+           socket.onmessage = function(event) {
 
-                addMessage(event.data, "received");
+                const message = event.data;
+
+                if (message.startsWith("[SYSTEM] ")) {
+
+                    addMessage(
+                        message.slice(9),
+                        "system"
+                    );
+
+                } else {
+
+                    addMessage(message, "received");
+                }
             };
 
 

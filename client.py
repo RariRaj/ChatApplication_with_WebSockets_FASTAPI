@@ -1,34 +1,97 @@
 import asyncio
 
 import websockets
+from websockets.exceptions import ConnectionClosed
+
+
+async def send_messages(websocket):
+    """Read user input and send messages."""
+
+    while True:
+
+        message = await asyncio.to_thread(
+            input,
+            "You: "
+        )
+
+        message = message.strip()
+
+        if message.lower() == "exit":
+
+            await websocket.close()
+
+            break
+
+        if not message:
+            continue
+
+        await websocket.send(message)
+
+
+async def receive_messages(websocket):
+    """Continuously receive messages from the server."""
+
+    async for message in websocket:
+
+        print(f"\n{message}")
 
 
 async def chat_client():
 
     uri = "ws://127.0.0.1:8000/ws"
 
-    async with websockets.connect(uri) as websocket:
+    try:
 
-        print("Connected to the WebSocket server")
-        print("Type 'exit' to disconnect")
+        async with websockets.connect(uri) as websocket:
 
-        while True:
+            print("Connected to the chat server.")
+            print("Type 'exit' to disconnect.")
 
-            message = await asyncio.to_thread(
-                input, "You: "
+            # Create independent asynchronous tasks
+            send_task = asyncio.create_task(
+                send_messages(websocket)
             )
 
-            if message.lower() == "exit":
-                break
+            receive_task = asyncio.create_task(
+                receive_messages(websocket)
+            )
 
-            await websocket.send(message)
+            # Wait until either task finishes
+            done, pending = await asyncio.wait(
+                {send_task, receive_task},
+                return_when=asyncio.FIRST_COMPLETED
+            )
 
-            response = await websocket.recv()
+            # Cancel remaining tasks
+            for task in pending:
+                task.cancel()
 
-            print(f"Server: {response}")
+            await asyncio.gather(
+                *pending,
+                return_exceptions=True
+            )
 
-    print("Disconnected from server")
+            # Propagate any unexpected task errors
+            for task in done:
+                task.result()
+
+    except ConnectionClosed:
+
+        print("\nConnection closed by the server.")
+
+    except OSError:
+
+        print("\nUnable to connect to the server.")
+
+    except EOFError:
+
+        print("\nInput stream closed.")
+
+    finally:
+
+        print("\nDisconnected from the chat server.")
 
 
 if __name__ == "__main__":
+
     asyncio.run(chat_client())
