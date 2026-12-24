@@ -1,19 +1,56 @@
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.connection_manager import ConnectionManager
+from app.database import (
+    check_database_connection,
+    engine,
+    get_db,
+)
 
 
 logger = logging.getLogger("uvicorn.error")
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    logger.info("Application starting...")
+
+    try:
+
+        # Verify database connectivity during startup
+        await check_database_connection()
+
+        logger.info("Database connected successfully.")
+
+        yield
+
+    finally:
+
+        # Release database resources during shutdown
+        await engine.dispose()
+
+        logger.info("Database engine disposed.")
 
 app = FastAPI(
     title="Real-Time Chat Application",
     description="A real-time chat backend using FastAPI and WebSockets.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 
@@ -39,6 +76,30 @@ async def health_check():
         "status": "healthy"
     }
 
+
+@app.get("/health/database", tags=["General"])
+async def database_health_check(
+    db: AsyncSession = Depends(get_db)
+):
+
+    try:
+
+        result = await db.execute(text("SELECT 1"))
+
+        return {
+            "status": "healthy",
+            "database": "connected",
+            "result": result.scalar_one()
+        }
+
+    except SQLAlchemyError as exc:
+
+        logger.exception("Database health check failed.")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable"
+        ) from exc
 
 # Browser chat interface
 @app.get("/chat", tags=["Chat"], response_class=FileResponse)
