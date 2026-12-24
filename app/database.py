@@ -69,3 +69,16 @@ async def check_database_connection() -> None:
     async with engine.connect() as connection:
 
         await connection.execute(text("SELECT 1"))
+
+
+async def create_tables() -> None:
+    """Create missing database tables during development."""
+
+    # Import models so SQLAlchemy registers all tables
+    from app import models
+
+    async with engine.begin() as connection:
+
+        await connection.run_sync(
+            Base.metadata.create_all
+        )

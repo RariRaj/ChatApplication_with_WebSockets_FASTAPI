@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.connection_manager import ConnectionManager
 from app.database import (
     check_database_connection,
+    create_tables,
     engine,
     get_db,
 )
@@ -32,20 +33,24 @@ async def lifespan(app: FastAPI):
 
     try:
 
-        # Verify database connectivity during startup
+        # Verify database connectivity
         await check_database_connection()
 
         logger.info("Database connected successfully.")
+
+        # Create missing database tables
+        await create_tables()
+
+        logger.info("Database tables verified successfully.")
 
         yield
 
     finally:
 
-        # Release database resources during shutdown
+        # Release database resources
         await engine.dispose()
 
         logger.info("Database engine disposed.")
-
 app = FastAPI(
     title="Real-Time Chat Application",
     description="A real-time chat backend using FastAPI and WebSockets.",
