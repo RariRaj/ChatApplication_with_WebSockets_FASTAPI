@@ -95,3 +95,85 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+    # Room creation request
+class RoomCreate(BaseModel):
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    name: str = Field(
+        min_length=3,
+        max_length=100
+    )
+
+    description: str | None = Field(
+        default=None,
+        max_length=500
+    )
+
+    @field_validator("name")
+    @classmethod
+    def validate_room_name(cls, value: str) -> str:
+
+        if not value.strip():
+            raise ValueError("Room name cannot be empty")
+
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(
+        cls,
+        value: str | None
+    ) -> str | None:
+
+        return value or None
+
+
+# Room response
+class RoomResponse(BaseModel):
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None
+    created_by: int
+    created_at: datetime
+
+
+# Room membership response
+class RoomMembershipResponse(BaseModel):
+
+    model_config = ConfigDict(from_attributes=True)
+
+    user_id: int
+    room_id: int
+    joined_at: datetime
+
+
+# Public information about a room member
+class RoomMemberResponse(BaseModel):
+
+    user_id: int
+    username: str
+    joined_at: datetime
+
+
+# Paginated room list
+class RoomListResponse(BaseModel):
+
+    total: int
+    page: int
+    page_size: int
+    rooms: list[RoomResponse]
+
+
+# General success message
+class SuccessResponse(BaseModel):
+
+    message: str
