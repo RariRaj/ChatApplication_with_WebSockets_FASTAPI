@@ -12,6 +12,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -70,7 +71,12 @@ app.include_router(websocket.router)
 
 BASE_DIR = Path(__file__).resolve().parent
 
-
+# Serve frontend static files
+app.mount(
+    "/static",
+    StaticFiles(directory=BASE_DIR / "static"),
+    name="static"
+)
 
 
 

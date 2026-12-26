@@ -1,11 +1,85 @@
 import asyncio
+import json
 
+from getpass import getpass
+
+import httpx
 import websockets
+
 from websockets.exceptions import ConnectionClosed
 
 
+HTTP_BASE_URL = "http://127.0.0.1:8000"
+
+WS_BASE_URL = "ws://127.0.0.1:8000"
+
+
+async def login(
+    client: httpx.AsyncClient
+) -> str | None:
+    """Authenticate the user and return a JWT."""
+
+    email = input("Email: ").strip()
+
+    password = getpass("Password: ")
+
+    response = await client.post(
+        "/auth/login",
+        json={
+            "email": email,
+            "password": password
+        }
+    )
+
+    if response.status_code != 200:
+
+        print("Login failed. Check your credentials.")
+
+        return None
+
+    data = response.json()
+
+    print("\nLogin successful.")
+
+    return data["access_token"]
+
+
+async def list_rooms(
+    client: httpx.AsyncClient,
+    token: str
+):
+    """Display available chat rooms."""
+
+    response = await client.get(
+        "/rooms",
+        params={
+            "page": 1,
+            "page_size": 100
+        },
+        headers={
+            "Authorization": f"Bearer {token}"
+        }
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    print("\nAVAILABLE ROOMS")
+
+    print("-" * 40)
+
+    for room in data["rooms"]:
+
+        print(
+            f"{room['id']} - {room['name']}"
+        )
+
+    print("-" * 40)
+
+
 async def send_messages(websocket):
-    """Read user input and send messages."""
+    """Send ordinary text messages."""
 
     while True:
 
@@ -18,36 +92,104 @@ async def send_messages(websocket):
 
         if message.lower() == "exit":
 
-            await websocket.close()
+            await websocket.close(
+                code=1000,
+                reason="User disconnected"
+            )
 
             break
 
         if not message:
+
+            continue
+
+        if len(message) > 2000:
+
+            print("Maximum message length is 2000.")
+
             continue
 
         await websocket.send(message)
 
 
 async def receive_messages(websocket):
-    """Continuously receive messages from the server."""
+    """Receive structured server events."""
 
-    async for message in websocket:
+    async for raw_message in websocket:
 
-        print(f"\n{message}")
+        data = json.loads(raw_message)
+
+        event_type = data.get("type")
+
+        if event_type == "message":
+
+            print(
+                f"\n{data['username']}: "
+                f"{data['content']}"
+            )
+
+        elif event_type == "system":
+
+            print(f"\n[SYSTEM] {data['message']}")
+
+        elif event_type == "error":
+
+            print(f"\n[ERROR] {data['message']}")
 
 
 async def chat_client():
 
-    uri = "ws://127.0.0.1:8000/ws"
-
     try:
+
+        async with httpx.AsyncClient(
+            base_url=HTTP_BASE_URL
+        ) as client:
+
+            token = await login(client)
+
+            if token is None:
+
+                return
+
+            await list_rooms(client, token)
+
+        room_id = int(
+            input("\nEnter room ID: ")
+        )
+
+        uri = f"{WS_BASE_URL}/ws/rooms/{room_id}"
 
         async with websockets.connect(uri) as websocket:
 
-            print("Connected to the chat server.")
-            print("Type 'exit' to disconnect.")
+            # Send authentication message
+            await websocket.send(
+                json.dumps({
+                    "type": "auth",
+                    "token": token
+                })
+            )
 
-            # Create independent asynchronous tasks
+            # Wait for authentication confirmation
+            response = await asyncio.wait_for(
+                websocket.recv(),
+                timeout=10
+            )
+
+            data = json.loads(response)
+
+            if data.get("type") != "auth_success":
+
+                print("Authentication failed.")
+
+                return
+
+            print(f"\n{data['message']}")
+
+            print(f"Connected to Room {room_id}")
+
+            print("Type 'exit' to disconnect.\n")
+
+            # Start concurrent sending and receiving
             send_task = asyncio.create_task(
                 send_messages(websocket)
             )
@@ -56,13 +198,11 @@ async def chat_client():
                 receive_messages(websocket)
             )
 
-            # Wait until either task finishes
             done, pending = await asyncio.wait(
                 {send_task, receive_task},
                 return_when=asyncio.FIRST_COMPLETED
             )
 
-            # Cancel remaining tasks
             for task in pending:
                 task.cancel()
 
@@ -71,17 +211,32 @@ async def chat_client():
                 return_exceptions=True
             )
 
-            # Propagate any unexpected task errors
             for task in done:
                 task.result()
 
-    except ConnectionClosed:
+    except ConnectionClosed as exc:
 
-        print("\nConnection closed by the server.")
+        if exc.rcvd is not None:
 
-    except OSError:
+            print(f"\nClose code: {exc.rcvd.code}")
 
-        print("\nUnable to connect to the server.")
+            print(f"Reason: {exc.rcvd.reason}")
+
+        else:
+
+            print("\nConnection lost.")
+
+    except httpx.HTTPError as exc:
+
+        print(f"\nHTTP request failed: {exc}")
+
+    except asyncio.TimeoutError:
+
+        print("\nServer response timed out.")
+
+    except (OSError, ValueError):
+
+        print("\nCheck server availability and room ID.")
 
     except EOFError:
 
@@ -89,7 +244,7 @@ async def chat_client():
 
     finally:
 
-        print("\nDisconnected from the chat server.")
+        print("\nChat session ended.")
 
 
 if __name__ == "__main__":
