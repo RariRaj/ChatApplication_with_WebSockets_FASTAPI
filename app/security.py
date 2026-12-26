@@ -1,4 +1,5 @@
 import asyncio
+import math
 
 from datetime import datetime, timedelta, timezone
 
@@ -69,8 +70,8 @@ def create_access_token(user_id: int) -> str:
     )
 
 
-def decode_access_token(token: str) -> int:
-    """Validate the JWT and return the authenticated user ID."""
+def decode_access_token_claims(token: str) -> dict:
+    """Validate an access token and return its claims."""
 
     payload = jwt.decode(
         token,
@@ -82,22 +83,57 @@ def decode_access_token(token: str) -> int:
     )
 
     if payload.get("type") != "access":
-        raise InvalidTokenError("Invalid token type")
+
+        raise InvalidTokenError(
+            "Invalid token type"
+        )
 
     subject = payload.get("sub")
 
     if not isinstance(subject, str):
-        raise InvalidTokenError("Invalid token subject")
+
+        raise InvalidTokenError(
+            "Invalid token subject"
+        )
 
     if not subject.isascii() or not subject.isdigit():
-        raise InvalidTokenError("Invalid user ID")
+
+        raise InvalidTokenError(
+            "Invalid user ID"
+        )
 
     if len(subject) > 19:
-        raise InvalidTokenError("Invalid user ID")
+
+        raise InvalidTokenError(
+            "Invalid user ID"
+        )
 
     user_id = int(subject)
 
     if not 1 <= user_id <= 9223372036854775807:
-        raise InvalidTokenError("Invalid user ID")
 
-    return user_id
+        raise InvalidTokenError(
+            "Invalid user ID"
+        )
+
+    expiration = payload.get("exp")
+
+    if (
+        isinstance(expiration, bool)
+        or not isinstance(expiration, (int, float))
+        or not math.isfinite(expiration)
+    ):
+
+        raise InvalidTokenError(
+            "Invalid token expiration"
+        )
+
+    return payload
+
+
+def decode_access_token(token: str) -> int:
+    """Return the authenticated user ID."""
+
+    payload = decode_access_token_claims(token)
+
+    return int(payload["sub"])

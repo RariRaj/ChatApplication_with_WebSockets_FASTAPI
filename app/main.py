@@ -18,8 +18,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-from app.routers import auth, rooms
-from app.connection_manager import ConnectionManager
+from app.routers import auth, rooms, websocket
+from app.connection_manager import manager
 from app.database import (
     check_database_connection,
     create_tables,
@@ -66,12 +66,12 @@ app = FastAPI(
 # Register application routers
 app.include_router(auth.router)
 app.include_router(rooms.router)
+app.include_router(websocket.router)
 
 BASE_DIR = Path(__file__).resolve().parent
 
 
-# Shared connection manager
-manager = ConnectionManager()
+
 
 
 # Root endpoint
@@ -128,65 +128,3 @@ async def get_connections():
     }
 
 
-# WebSocket endpoint
-@app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-
-    # Accept and register the connection
-    client_id = await manager.connect(websocket)
-
-    try:
-
-        # Send a personal welcome message
-        await manager.send_personal_message(
-            f"[SYSTEM] Welcome! You are Client {client_id}",
-            websocket
-        )
-
-        # Notify other clients about the new connection
-        await manager.broadcast(
-            f"[SYSTEM] Client {client_id} joined the chat.",
-            sender=websocket
-        )
-
-        # Continuously receive messages
-        while True:
-
-            message = await websocket.receive_text()
-
-            message = message.strip()
-
-            # Basic server-side validation
-            if not message:
-
-                await manager.send_personal_message(
-                    "[SYSTEM] Empty messages are not allowed.",
-                    websocket
-                )
-
-                continue
-
-            # Broadcast the message to other clients
-            await manager.broadcast(
-                f"Client {client_id}: {message}",
-                sender=websocket
-            )
-
-    except (WebSocketDisconnect, OSError):
-
-        logger.info(
-            "WebSocket disconnected for Client %s",
-            client_id
-        )
-
-    finally:
-
-        # Remove the disconnected client
-        removed_client_id = manager.disconnect(websocket)
-
-        # Notify the remaining clients
-        if removed_client_id is not None:
-
-            await manager.broadcast(
-                f"[SYSTEM] Client {removed_client_id} left the chat."
-            )

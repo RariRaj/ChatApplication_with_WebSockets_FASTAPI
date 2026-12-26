@@ -10,6 +10,7 @@ from fastapi import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connection_manager import manager
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import Room, User
@@ -200,7 +201,6 @@ async def leave_room(
     db: AsyncSession = Depends(get_db)
 ):
 
-    # Prevent the creator from leaving their own room
     if room.created_by == current_user.id:
 
         raise HTTPException(
@@ -221,9 +221,19 @@ async def leave_room(
             detail="You are not a member of this room"
         )
 
+    room_id = room.id
+    user_id = current_user.id
+
+    # Remove permanent database membership
     await remove_room_member(
         db=db,
         membership=membership
+    )
+
+    # Remove all live connections belonging to this user
+    await manager.remove_user_from_room(
+        room_id=room_id,
+        user_id=user_id
     )
 
     return {

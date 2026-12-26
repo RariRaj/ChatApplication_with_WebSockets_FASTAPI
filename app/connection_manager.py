@@ -1,98 +1,198 @@
 import asyncio
 import logging
+import time
 
 from fastapi import WebSocket, WebSocketDisconnect
+
+from app.services.websocket_auth import (
+    ConnectedUser,
+    has_room_access,
+)
 
 
 logger = logging.getLogger("uvicorn.error")
 
 
 class ConnectionManager:
-    """Manage active WebSocket connections."""
+    """Manage authenticated room-specific WebSocket connections."""
 
     def __init__(self):
 
-        # Map each WebSocket connection to a temporary client ID
-        self.active_connections: dict[WebSocket, int] = {}
+        self.active_connections: dict[
+            int,
+            dict[WebSocket, ConnectedUser]
+        ] = {}
 
-        # Generate unique temporary client IDs
-        self.next_client_id = 1
-
-        # Prevent overlapping broadcasts
         self.broadcast_lock = asyncio.Lock()
 
-    async def connect(self, websocket: WebSocket) -> int:
-        """Accept a connection and assign a temporary client ID."""
+    def connect(
+        self,
+        room_id: int,
+        websocket: WebSocket,
+        user: ConnectedUser
+    ) -> None:
+        """Register an already authenticated connection."""
 
-        await websocket.accept()
+        room = self.active_connections.setdefault(
+            room_id,
+            {}
+        )
 
-        client_id = self.next_client_id
-
-        self.next_client_id += 1
-
-        self.active_connections[websocket] = client_id
+        room[websocket] = user
 
         logger.info(
-            "Client %s connected. Active connections: %s",
-            client_id,
+            "User %s connected to room %s. Active connections: %s",
+            user.user_id,
+            room_id,
             self.get_connection_count()
         )
 
-        return client_id
+    def disconnect(
+        self,
+        room_id: int,
+        websocket: WebSocket
+    ) -> ConnectedUser | None:
+        """Remove a connection from its room."""
 
-    def disconnect(self, websocket: WebSocket) -> int | None:
-        """Remove a connection and return its client ID."""
+        room = self.active_connections.get(room_id)
 
-        client_id = self.active_connections.pop(
-            websocket,
-            None
-        )
+        if room is None:
 
-        if client_id is not None:
+            return None
+
+        user = room.pop(websocket, None)
+
+        # Remove empty rooms from memory
+        if not room:
+
+            self.active_connections.pop(room_id, None)
+
+        if user is not None:
 
             logger.info(
-                "Client %s disconnected. Active connections: %s",
-                client_id,
-                self.get_connection_count()
+                "User %s disconnected from room %s",
+                user.user_id,
+                room_id
             )
 
-        return client_id
+        return user
+
+    def is_connected(
+        self,
+        room_id: int,
+        websocket: WebSocket
+    ) -> bool:
+        """Check whether a connection is still registered."""
+
+        return websocket in self.active_connections.get(
+            room_id,
+            {}
+        )
 
     async def send_personal_message(
         self,
-        message: str,
-        websocket: WebSocket
+        websocket: WebSocket,
+        message: dict
     ) -> None:
-        """Send a message to a specific client."""
+        """Send a JSON message to one client."""
 
-        await websocket.send_text(message)
+        await asyncio.wait_for(
+            websocket.send_json(message),
+            timeout=5
+        )
+
+    async def close_connection(
+        self,
+        websocket: WebSocket,
+        code: int,
+        reason: str
+    ) -> None:
+        """Attempt to close a WebSocket safely."""
+
+        try:
+
+            await asyncio.wait_for(
+                websocket.close(
+                    code=code,
+                    reason=reason
+                ),
+                timeout=2
+            )
+
+        except (
+            WebSocketDisconnect,
+            OSError,
+            RuntimeError,
+            asyncio.TimeoutError
+        ):
+
+            pass
 
     async def broadcast(
         self,
-        message: str,
+        room_id: int,
+        message: dict,
         sender: WebSocket | None = None
     ) -> None:
-        """Send a message to all other registered clients."""
+        """Broadcast a JSON event within a single room."""
 
         async with self.broadcast_lock:
 
-            failed_connections = []
+            room = self.active_connections.get(
+                room_id,
+                {}
+            )
 
-            for connection in list(self.active_connections):
+            connections = list(room.items())
 
-                # Skip the sender's connection
+            for connection, user in connections:
+
                 if connection is sender:
+
                     continue
 
-                # Skip connections removed during broadcasting
-                if connection not in self.active_connections:
+                if not self.is_connected(
+                    room_id,
+                    connection
+                ):
+
+                    continue
+
+                # Do not deliver messages to expired sessions
+                if user.expires_at <= time.time():
+
+                    await self.close_connection(
+                        connection,
+                        4401,
+                        "Access token expired"
+                    )
+
+                    continue
+
+                # Verify that the recipient still has access
+                if not await has_room_access(
+                    user,
+                    room_id
+                ):
+
+                    await self.close_connection(
+                        connection,
+                        4403,
+                        "Room access revoked"
+                    )
+
+                    continue
+
+                # Membership may have changed during database access
+                if not self.is_connected(room_id, connection):
+
                     continue
 
                 try:
 
-                    await asyncio.wait_for(
-                        connection.send_text(message),
-                        timeout=5
+                    await self.send_personal_message(
+                        connection,
+                        message
                     )
 
                 except (
@@ -103,31 +203,74 @@ class ConnectionManager:
                 ):
 
                     logger.warning(
-                        "Failed to deliver message to Client %s",
-                        self.active_connections.get(connection)
+                        "Message delivery failed for user %s",
+                        user.user_id
                     )
 
-                    failed_connections.append(connection)
-
-            # Close failed connections so their endpoints can clean up
-            for connection in failed_connections:
-
-                try:
-
-                    await asyncio.wait_for(
-                        connection.close(code=1011),
-                        timeout=2
+                    await self.close_connection(
+                        connection,
+                        1011,
+                        "Message delivery failed"
                     )
 
-                except (
-                    WebSocketDisconnect,
-                    OSError,
-                    RuntimeError,
-                    asyncio.TimeoutError
-                ):
-                    pass
+    async def remove_user_from_room(
+        self,
+        room_id: int,
+        user_id: int
+    ) -> None:
+        """Close all live connections for a departing member."""
+
+        async with self.broadcast_lock:
+
+            room = self.active_connections.get(
+                room_id,
+                {}
+            )
+
+            connections = [
+                websocket
+                for websocket, user in list(room.items())
+                if user.user_id == user_id
+            ]
+
+            for websocket in connections:
+
+                self.disconnect(room_id, websocket)
+
+                await self.close_connection(
+                    websocket,
+                    4403,
+                    "Room membership removed"
+                )
+
+        if connections:
+
+            await self.broadcast(
+                room_id,
+                {
+                    "type": "system",
+                    "message": "A member left the room."
+                }
+            )
 
     def get_connection_count(self) -> int:
-        """Return the number of registered connections."""
+        """Return the total number of active connections."""
 
-        return len(self.active_connections)
+        return sum(
+            len(room)
+            for room in self.active_connections.values()
+        )
+
+    def get_room_connection_count(
+        self,
+        room_id: int
+    ) -> int:
+        """Return the number of connections in one room."""
+
+        return len(
+            self.active_connections.get(room_id, {})
+        )
+
+
+# Single shared manager instance
+manager = ConnectionManager()
