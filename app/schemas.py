@@ -9,6 +9,7 @@ from pydantic import (
     field_validator,
 )
 
+from typing import Literal
 
 # Registration request
 class UserRegister(BaseModel):
@@ -175,5 +176,121 @@ class RoomListResponse(BaseModel):
 
 # General success message
 class SuccessResponse(BaseModel):
+
+    message: str
+
+# ==========================================================
+# WebSocket Message Schemas
+# ==========================================================
+
+
+class WebSocketAuthMessage(BaseModel):
+    """Validate the first authentication message."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True
+    )
+
+    type: Literal["auth"]
+
+    token: SecretStr = Field(
+        min_length=1,
+        max_length=8000
+    )
+
+
+class IncomingChatMessage(BaseModel):
+    """Validate incoming chat messages."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True
+    )
+
+    type: Literal["message"]
+
+    content: str = Field(
+        min_length=1,
+        max_length=2000
+    )
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def clean_content(cls, value):
+
+        if not isinstance(value, str):
+            return value
+
+        value = value.strip()
+
+        if not value:
+            raise ValueError(
+                "Message cannot be empty."
+            )
+
+        if "\x00" in value:
+            raise ValueError(
+                "Message contains an invalid null character."
+            )
+
+        return value
+
+
+class OutgoingChatMessage(BaseModel):
+    """Represent a chat message sent by the server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["message"] = "message"
+
+    room_id: int = Field(gt=0)
+
+    user_id: int = Field(gt=0)
+
+    username: str = Field(min_length=1)
+
+    content: str = Field(
+        min_length=1,
+        max_length=2000
+    )
+
+
+class WebSocketSystemMessage(BaseModel):
+    """Represent system notifications."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["system"] = "system"
+
+    room_id: int = Field(gt=0)
+
+    message: str = Field(min_length=1)
+
+
+class WebSocketErrorMessage(BaseModel):
+    """Represent a WebSocket error response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["error"] = "error"
+
+    code: str
+
+    message: str
+
+
+class WebSocketAuthSuccess(BaseModel):
+    """Represent a successful WebSocket authentication."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["auth_success"] = "auth_success"
+
+    room_id: int = Field(gt=0)
+
+    user_id: int = Field(gt=0)
+
+    username: str
 
     message: str

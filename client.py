@@ -79,7 +79,7 @@ async def list_rooms(
 
 
 async def send_messages(websocket):
-    """Send ordinary text messages."""
+    """Send structured JSON messages."""
 
     while True:
 
@@ -101,15 +101,29 @@ async def send_messages(websocket):
 
         if not message:
 
+            print("Message cannot be empty.")
+
             continue
 
         if len(message) > 2000:
 
-            print("Maximum message length is 2000.")
+            print(
+                "Maximum message length is 2000 characters."
+            )
 
             continue
 
-        await websocket.send(message)
+        payload = {
+            "type": "message",
+            "content": message
+        }
+
+        await websocket.send(
+            json.dumps(
+                payload,
+                ensure_ascii=False
+            )
+        )
 
 
 async def receive_messages(websocket):

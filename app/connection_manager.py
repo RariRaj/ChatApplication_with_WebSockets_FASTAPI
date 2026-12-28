@@ -4,6 +4,7 @@ import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from app.schemas import WebSocketSystemMessage
 from app.services.websocket_auth import (
     ConnectedUser,
     has_room_access,
@@ -245,12 +246,16 @@ class ConnectionManager:
 
         if connections:
 
+            leave_event = WebSocketSystemMessage(
+                room_id=room_id,
+                message="A member left the room."
+            )
+
             await self.broadcast(
-                room_id,
-                {
-                    "type": "system",
-                    "message": "A member left the room."
-                }
+                room_id=room_id,
+                message=leave_event.model_dump(
+                    mode="json"
+                )
             )
 
     def get_connection_count(self) -> int:

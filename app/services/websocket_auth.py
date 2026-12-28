@@ -1,15 +1,20 @@
 import asyncio
-import json
+#import json
 import time
 
 from dataclasses import dataclass
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from jwt.exceptions import InvalidTokenError
 
 from app.database import AsyncSessionLocal
 from app.models import User
 from app.security import decode_access_token_claims
+from app.schemas import WebSocketAuthMessage
+
+from pydantic import ValidationError
+
+
 
 from app.services.room_service import (
     get_membership,
@@ -79,41 +84,28 @@ async def authenticate_websocket(
             "Invalid authentication message"
         )
 
-    # Step 2: Parse the JSON message
+    # Step 2: Validate authentication JSON using Pydantic
     try:
 
-        data = json.loads(raw_text)
+        auth_data = WebSocketAuthMessage.model_validate_json(
+            raw_text
+        )
 
-    except (json.JSONDecodeError, RecursionError):
+    except ValidationError:
 
         raise WebSocketAuthError(
             4400,
             "Invalid authentication message"
         ) from None
 
-    if not isinstance(data, dict):
+    token = auth_data.token.get_secret_value()
 
-        raise WebSocketAuthError(
-            4400,
-            "Invalid authentication format"
-        )
-
-    if data.get("type") != "auth":
-
-        raise WebSocketAuthError(
-            4400,
-            "Authentication message required"
-        )
-
-    token = data.get("token")
-
-    if not isinstance(token, str) or not token.strip():
+    if not token.strip():
 
         raise WebSocketAuthError(
             4401,
             "Access token required"
         )
-
     # Step 3: Validate the JWT
     try:
 

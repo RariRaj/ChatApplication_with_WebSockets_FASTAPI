@@ -13,6 +13,18 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.connection_manager import manager
 
+from app.schemas import (
+    OutgoingChatMessage,
+    WebSocketSystemMessage,
+    WebSocketAuthSuccess,
+)
+
+from app.services.message_service import (
+    MessageValidationError,
+    build_error_response,
+    validate_chat_message,
+)
+
 from app.services.websocket_auth import (
     WebSocketAuthError,
     authenticate_websocket,
@@ -28,7 +40,6 @@ router = APIRouter(
 )
 
 
-# Allowed browser origins for local development
 ALLOWED_ORIGINS = {
     "http://127.0.0.1:8000",
     "http://localhost:8000",
@@ -53,17 +64,31 @@ async def room_websocket(
 
         return
 
-    # Accept the WebSocket transport connection
+    # Accept WebSocket transport
     await websocket.accept()
 
     connected_user = None
 
     try:
 
-        # Authenticate the user and verify room membership
+        # Authenticate the user
         connected_user = await authenticate_websocket(
             websocket,
             room_id
+        )
+
+        # Create authentication success response
+        auth_response = WebSocketAuthSuccess(
+            room_id=room_id,
+            user_id=connected_user.user_id,
+            username=connected_user.username,
+            message=f"Welcome {connected_user.username}!"
+        )
+
+        # Confirm authentication before live delivery
+        await manager.send_personal_message(
+            websocket,
+            auth_response.model_dump(mode="json")
         )
 
         # Register the authenticated connection
@@ -73,37 +98,24 @@ async def room_websocket(
             connected_user
         )
 
-        # Send a private authentication confirmation
-        await manager.send_personal_message(
-            websocket,
-            {
-                "type": "auth_success",
-                "room_id": room_id,
-                "user_id": connected_user.user_id,
-                "username": connected_user.username,
-                "message": (
-                    f"Welcome {connected_user.username}!"
-                )
-            }
+        # Create a system notification
+        join_event = WebSocketSystemMessage(
+            room_id=room_id,
+            message=(
+                f"{connected_user.username} "
+                "joined the live chat."
+            )
         )
 
-        # Notify other clients in the same room
         await manager.broadcast(
             room_id=room_id,
-            message={
-                "type": "system",
-                "room_id": room_id,
-                "message": (
-                    f"{connected_user.username} "
-                    "joined the live chat."
-                )
-            },
+            message=join_event.model_dump(mode="json"),
             sender=websocket
         )
 
-        # Continuously receive chat messages
         while True:
 
+            # Calculate remaining token lifetime
             remaining_time = (
                 connected_user.expires_at - time.time()
             )
@@ -120,7 +132,6 @@ async def room_websocket(
 
             try:
 
-                # Wake periodically to recheck permissions
                 event = await asyncio.wait_for(
                     websocket.receive(),
                     timeout=min(remaining_time, 30)
@@ -153,43 +164,25 @@ async def room_websocket(
 
                 continue
 
-            # Handle disconnected clients
+            # Handle disconnection
             if event["type"] == "websocket.disconnect":
 
                 break
 
-            # Accept text messages only
-            message = event.get("text")
+            # Reject binary messages
+            raw_text = event.get("text")
 
-            if not isinstance(message, str):
+            if not isinstance(raw_text, str):
 
                 await manager.close_connection(
                     websocket,
-                    1008,
-                    "Text messages required"
+                    1003,
+                    "JSON text messages required"
                 )
 
                 break
 
-            message = message.strip()
-
-            # Basic message validation
-            if not message or len(message) > 2000:
-
-                await manager.send_personal_message(
-                    websocket,
-                    {
-                        "type": "error",
-                        "message": (
-                            "Message must contain "
-                            "1 to 2000 characters."
-                        )
-                    }
-                )
-
-                continue
-
-            # Ensure this connection has not been removed
+            # Ensure connection still exists
             if not manager.is_connected(
                 room_id,
                 websocket
@@ -197,7 +190,7 @@ async def room_websocket(
 
                 break
 
-            # Recheck token expiration before sending
+            # Validate token expiration
             if connected_user.expires_at <= time.time():
 
                 await manager.close_connection(
@@ -208,7 +201,24 @@ async def room_websocket(
 
                 break
 
-            # Verify that the sender still belongs to the room
+            # Validate JSON and message schema
+            try:
+
+                incoming_message = validate_chat_message(
+                    raw_text
+                )
+
+            except MessageValidationError as exc:
+
+                await manager.send_personal_message(
+                    websocket,
+                    build_error_response(exc)
+                )
+
+                # Keep connection open
+                continue
+
+            # Recheck room membership
             if not await has_room_access(
                 connected_user,
                 room_id
@@ -222,20 +232,27 @@ async def room_websocket(
 
                 break
 
-            if not manager.is_connected(room_id, websocket):
+            if not manager.is_connected(
+                room_id,
+                websocket
+            ):
 
                 break
 
-            # Broadcast using authenticated identity
+            # Build authenticated outgoing message
+            outgoing_message = OutgoingChatMessage(
+                room_id=room_id,
+                user_id=connected_user.user_id,
+                username=connected_user.username,
+                content=incoming_message.content
+            )
+
+            # Broadcast within the authorised room
             await manager.broadcast(
                 room_id=room_id,
-                message={
-                    "type": "message",
-                    "room_id": room_id,
-                    "user_id": connected_user.user_id,
-                    "username": connected_user.username,
-                    "content": message
-                },
+                message=outgoing_message.model_dump(
+                    mode="json"
+                ),
                 sender=websocket
             )
 
@@ -277,27 +294,28 @@ async def room_websocket(
 
     finally:
 
-        # Remove the connection from the manager
         removed_user = manager.disconnect(
             room_id,
             websocket
         )
 
-        # Notify remaining clients
         if removed_user is not None:
 
             try:
 
+                leave_event = WebSocketSystemMessage(
+                    room_id=room_id,
+                    message=(
+                        f"{removed_user.username} "
+                        "left the live chat."
+                    )
+                )
+
                 await manager.broadcast(
                     room_id=room_id,
-                    message={
-                        "type": "system",
-                        "room_id": room_id,
-                        "message": (
-                            f"{removed_user.username} "
-                            "left the live chat."
-                        )
-                    }
+                    message=leave_event.model_dump(
+                        mode="json"
+                    )
                 )
 
             except SQLAlchemyError:

@@ -787,7 +787,14 @@ function openRoom(room) {
 
             case "error":
 
-                showNotice(data.message);
+                showNotice(
+                    data.message || "Message validation failed."
+                );
+
+                console.warn(
+                    "WebSocket error code:",
+                    data.code
+                );
 
                 break;
 
@@ -864,7 +871,7 @@ function openRoom(room) {
     };
 }
 
-// Send a chat message
+// Send a structured JSON chat message
 getElement("messageForm").addEventListener(
     "submit",
     function(event) {
@@ -875,11 +882,18 @@ getElement("messageForm").addEventListener(
 
         const message = input.value.trim();
 
-        if (!message) return;
+        if (!message) {
 
-        if (message.length > 2000) {
+            showNotice("Message cannot be empty.");
 
-            showNotice("Message exceeds 2000 characters.");
+            return;
+        }
+
+        if (Array.from(message).length > 2000) {
+
+            showNotice(
+                "Message exceeds 2000 characters."
+            );
 
             return;
         }
@@ -890,15 +904,27 @@ getElement("messageForm").addEventListener(
             !authenticated
         ) {
 
-            showNotice("You are not connected to a room.");
+            showNotice(
+                "You are not connected to a room."
+            );
 
             return;
         }
 
-        // Phase 10 accepts plain text after authentication
-        socket.send(message);
+        // Construct the outgoing event
+        const payload = {
 
-        // Display the outgoing message locally
+            type: "message",
+
+            content: message
+        };
+
+        // Convert JavaScript object into JSON text
+        socket.send(
+            JSON.stringify(payload)
+        );
+
+        // Display the submitted message locally
         addMessage(
             message,
             "sent",
