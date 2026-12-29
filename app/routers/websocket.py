@@ -14,14 +14,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.connection_manager import manager
 
 from app.schemas import (
-    OutgoingChatMessage,
+    WebSocketErrorMessage,
     WebSocketSystemMessage,
     WebSocketAuthSuccess,
 )
 
 from app.services.message_service import (
+    MessageAccessError,
     MessageValidationError,
     build_error_response,
+    save_chat_message,
     validate_chat_message,
 )
 
@@ -239,23 +241,59 @@ async def room_websocket(
 
                 break
 
-            # Build authenticated outgoing message
-            outgoing_message = OutgoingChatMessage(
-                room_id=room_id,
-                user_id=connected_user.user_id,
-                username=connected_user.username,
-                content=incoming_message.content
-            )
+            # Save the validated message before broadcasting
+            try:
 
-            # Broadcast within the authorised room
+                saved_message = await save_chat_message(
+                    room_id=room_id,
+                    user_id=connected_user.user_id,
+                    content=incoming_message.content
+                )
+
+            except MessageAccessError:
+
+                await manager.close_connection(
+                    websocket,
+                    4403,
+                    "Room access revoked"
+                )
+
+                break
+
+            except SQLAlchemyError as exc:
+
+                logger.error(
+                    "Message persistence failed for room %s. "
+                    "Database error type: %s",
+                    room_id,
+                    type(exc).__name__
+                )
+
+                error_response = WebSocketErrorMessage(
+                    code="MESSAGE_SAVE_FAILED",
+                    message=(
+                        "Your message could not be confirmed. "
+                        "Check the conversation before retrying."
+                    )
+                )
+
+                await manager.send_personal_message(
+                    websocket,
+                    error_response.model_dump(
+                        mode="json"
+                    )
+                )
+
+                continue
+
+            # Broadcast saved message to all eligible clients,
+            # including the sender
             await manager.broadcast(
                 room_id=room_id,
-                message=outgoing_message.model_dump(
+                message=saved_message.model_dump(
                     mode="json"
-                ),
-                sender=websocket
+                )
             )
-
     except WebSocketAuthError as exc:
 
         await manager.close_connection(

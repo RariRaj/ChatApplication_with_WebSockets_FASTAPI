@@ -427,3 +427,45 @@ input {
         padding: 12px;
     }
 }
+
+/* Message history controls */
+
+.history-controls {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+    background: #f6f8fc;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.history-controls button {
+    border-radius: 20px;
+    padding: 8px 18px;
+    font-size: 13px;
+}
+
+.history-controls button:disabled {
+    opacity: 0.6;
+}
+
+.message-time {
+    display: block;
+    font-size: 11px;
+    margin-top: 6px;
+    opacity: 0.8;
+}
+
+.message.received .sender {
+    color: #2563eb;
+}
+
+.message.sent .sender {
+    color: #dbeafe;
+}
+
+.history-divider {
+    color: #64748b;
+    font-size: 13px;
+    text-align: center;
+    margin: 10px 0;
+}

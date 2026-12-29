@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-from app.routers import auth, rooms, websocket
+from app.routers import auth,  messages, rooms, websocket
 from app.connection_manager import manager
 from app.database import (
     check_database_connection,
@@ -63,10 +63,11 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Register authentication routes
+
 # Register application routers
 app.include_router(auth.router)
 app.include_router(rooms.router)
+app.include_router(messages.router)
 app.include_router(websocket.router)
 
 BASE_DIR = Path(__file__).resolve().parent

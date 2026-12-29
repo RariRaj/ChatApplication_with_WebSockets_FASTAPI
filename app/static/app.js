@@ -6,7 +6,24 @@ let socket = null;
 let authenticated = false;
 let expiryTimer = null;
 let sessionVersion = 0;
+// Message history state
 
+let nextBeforeId = null;
+
+let hasMoreHistory = false;
+
+let loadingHistory = false;
+
+let historyVersion = 0;
+
+const historyLimit = 2;
+
+const displayedMessageIds = new Set();
+const loadOlderBtn = document.getElementById("loadOlderBtn");
+
+loadOlderBtn.addEventListener("click", async function () {
+    await loadMessageHistory(true);
+});
 let currentPage = 1;
 const pageSize = 10;
 
@@ -52,6 +69,26 @@ function enableMessaging(enabled) {
 
     getElement("messageInput").disabled = !enabled;
     getElement("sendBtn").disabled = !enabled;
+}
+
+function resetMessageHistory() {
+
+    historyVersion++;
+
+    nextBeforeId = null;
+
+    hasMoreHistory = false;
+
+    loadingHistory = false;
+
+    displayedMessageIds.clear();
+
+    getElement("historyControls").hidden = true;
+
+    getElement("loadOlderBtn").disabled = false;
+
+    getElement("loadOlderBtn").textContent =
+        "Load older messages";
 }
 
 // Reusable function for backend HTTP requests
@@ -311,6 +348,8 @@ function disconnectSocket() {
     getElement("disconnectBtn").disabled = true;
 
     updateStatus("Disconnected", "disconnected");
+
+    getElement("historyControls").hidden = true;
 }
 
 
@@ -320,6 +359,8 @@ function logout(message = "Logged out successfully.") {
     sessionVersion++;
 
     disconnectSocket();
+
+    resetMessageHistory();
 
     clearTimeout(expiryTimer);
 
@@ -634,6 +675,102 @@ function addMessage(
     messages.scrollTop = messages.scrollHeight;
 }
 
+function createSavedMessageElement(data) {
+
+    const isOwnMessage =
+        data.user_id === currentUser.id;
+
+    const message = document.createElement("div");
+
+    message.classList.add(
+        "message",
+        isOwnMessage ? "sent" : "received"
+    );
+
+    message.dataset.messageId = data.id;
+
+    const sender = document.createElement("span");
+
+    sender.className = "sender";
+
+    sender.textContent = isOwnMessage
+        ? "You"
+        : data.username;
+
+    const content = document.createElement("span");
+
+    content.textContent = data.content;
+
+    const timestamp = document.createElement("span");
+
+    timestamp.className = "message-time";
+
+    const date = new Date(data.created_at);
+
+    timestamp.textContent = date.toLocaleString();
+
+    message.append(
+        sender,
+        content,
+        timestamp
+    );
+
+    return message;
+}
+
+function displaySavedMessage(data) {
+
+    if (!currentUser || !currentRoom) {
+
+        return;
+    }
+
+    if (data.room_id !== currentRoom.id) {
+
+        return;
+    }
+
+    if (displayedMessageIds.has(data.id)) {
+
+        return;
+    }
+
+    const messages = getElement("messages");
+
+    const element = createSavedMessageElement(data);
+
+    const existingMessages =
+        messages.querySelectorAll("[data-message-id]");
+
+    let inserted = false;
+
+    for (const existing of existingMessages) {
+
+        const existingId = Number(
+            existing.dataset.messageId
+        );
+
+        if (existingId > data.id) {
+
+            messages.insertBefore(
+                element,
+                existing
+            );
+
+            inserted = true;
+
+            break;
+        }
+    }
+
+    if (!inserted) {
+
+        messages.appendChild(element);
+    }
+
+    displayedMessageIds.add(data.id);
+}
+
 // Open an authenticated room connection
 function openRoom(room) {
 
@@ -646,6 +783,8 @@ function openRoom(room) {
 
     // Close the previous connection
     disconnectSocket();
+
+    resetMessageHistory();
 
     currentRoom = room;
 
@@ -757,22 +896,37 @@ function openRoom(room) {
                     "system"
                 );
 
+                // Load existing conversation history
+                loadMessageHistory();
+
                 getElement("messageInput").focus();
 
                 break;
 
 
-            case "message":
+            case "message": {
 
                 if (!authenticated) return;
 
-                addMessage(
-                    data.content,
-                    "received",
-                    data.username
-                );
+                const messages = getElement("messages");
+
+                const nearBottom =
+                    messages.scrollHeight -
+                    messages.scrollTop -
+                    messages.clientHeight < 100;
+
+                displaySavedMessage(data);
+
+                if (
+                    nearBottom ||
+                    data.user_id === currentUser.id
+                ) {
+
+                    messages.scrollTop = messages.scrollHeight;
+                }
 
                 break;
+            }
 
 
             case "system":
@@ -919,18 +1073,11 @@ getElement("messageForm").addEventListener(
             content: message
         };
 
-        // Convert JavaScript object into JSON text
         socket.send(
             JSON.stringify(payload)
         );
 
-        // Display the submitted message locally
-        addMessage(
-            message,
-            "sent",
-            "You"
-        );
-
+        // Wait for database-confirmed message from the server
         input.value = "";
 
         input.focus();
@@ -938,6 +1085,127 @@ getElement("messageForm").addEventListener(
         showNotice("");
     }
 );
+
+async function loadMessageHistory(
+    loadOlder = false
+) {
+
+    if (!currentRoom || !authenticated) {
+
+        return;
+    }
+
+    if (loadingHistory) {
+
+        return;
+    }
+
+    if (loadOlder && !hasMoreHistory) {
+
+        return;
+    }
+
+    const roomId = currentRoom.id;
+
+    const version = historyVersion;
+
+    const activeSocket = socket;
+
+    const messages = getElement("messages");
+
+    const button = getElement("loadOlderBtn");
+
+    loadingHistory = true;
+
+    button.disabled = true;
+
+    button.textContent = "Loading...";
+
+    try {
+
+        let url =
+            `/rooms/${roomId}/messages?limit=${historyLimit}`;
+
+        if (loadOlder && nextBeforeId !== null) {
+
+            url += `&before_id=${nextBeforeId}`;
+        }
+
+        const data = await apiRequest(url);
+
+        // Ignore outdated room responses
+        if (
+            version !== historyVersion ||
+            activeSocket !== socket ||
+            currentRoom?.id !== roomId ||
+            !authenticated
+        ) {
+            return;
+        }
+
+        // Capture scroll state immediately before insertion
+        const previousHeight = messages.scrollHeight;
+
+        const previousScroll = messages.scrollTop;
+
+        for (const message of data.messages) {
+
+            displaySavedMessage(message);
+        }
+
+        hasMoreHistory = data.has_more;
+
+        nextBeforeId = data.next_before_id;
+
+        getElement("historyControls").hidden =
+            !hasMoreHistory;
+
+        if (loadOlder) {
+
+            // Preserve the user's current reading position
+            const addedHeight =
+                messages.scrollHeight - previousHeight;
+
+            messages.scrollTop =
+                previousScroll + addedHeight;
+
+        } else {
+
+            // Start at the latest message
+            messages.scrollTop = messages.scrollHeight;
+        }
+
+    } catch (error) {
+
+        if (
+            version === historyVersion &&
+            activeSocket === socket
+        ) {
+
+            showNotice(
+                `Unable to load history: ${error.message}`
+            );
+
+            if (!loadOlder) {
+
+                showNotice(
+                    "Unable to load history. Reopen the room to retry."
+                );
+            }
+        }
+
+    } finally {
+
+        if (version === historyVersion) {
+
+            loadingHistory = false;
+
+            button.disabled = false;
+
+            button.textContent = "Load older messages";
+        }
+    }
+}
 
 // Display room members
 getElement("membersBtn").addEventListener(
@@ -1037,6 +1305,8 @@ getElement("leaveBtn").addEventListener(
 
             disconnectSocket();
 
+            resetMessageHistory();
+
             currentRoom = null;
 
             getElement("currentRoom").textContent =
@@ -1060,3 +1330,4 @@ getElement("leaveBtn").addEventListener(
         }
     }
 );
+

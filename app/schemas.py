@@ -294,3 +294,27 @@ class WebSocketAuthSuccess(BaseModel):
     username: str
 
     message: str
+
+# ==========================================================
+# Persistent Message Schemas
+# ==========================================================
+
+
+class SavedChatMessage(OutgoingChatMessage):
+    """Represent a message successfully stored in the database."""
+
+    id: int = Field(gt=0)
+
+    created_at: datetime
+
+
+class MessageHistoryResponse(BaseModel):
+    """Represent a paginated collection of saved messages."""
+
+    room_id: int = Field(gt=0)
+
+    messages: list[SavedChatMessage]
+
+    has_more: bool
+
+    next_before_id: int | None = None
