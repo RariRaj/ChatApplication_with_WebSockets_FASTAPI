@@ -169,3 +169,11 @@ The 48 integration cases cover authentication, room operations, WebSocket behavi
 This project targets local development. Multiple workers would each have a separate socket registry. For horizontal scaling, distribute room events and access revocations through a broker such as Redis, keep sockets local to each worker and use a shared database for recovery. SQLite serialises writes, and this implementation sends sequentially and checks permissions per recipient.
 
 Before public deployment, review HTTPS/WSS, origin settings, rate limits, token revocation, monitoring and database migrations. Retrying a submission can create a second record. Reliable retries would require an idempotency key.
+
+
+## Technical Learning Notes
+
+A detailed overview of the technical concepts practised,
+implemented and tested throughout this project.
+
+[View Learning Notes](./LEARNING_NOTES.md)
